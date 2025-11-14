@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NOSTR Relay Debugger</title>
+  <style>
+    body {
+      font-family: 'Courier New', monospace;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 20px;
+      background: #1a1a1a;
+      color: #00ff00;
+    }
+    h1 { color: #00ff00; }
+    button {
+      background: #00ff00;
+      color: #000;
+      border: none;
+      padding: 10px 20px;
+      margin: 5px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: bold;
+    }
+    button:hover { background: #00cc00; }
+    button:disabled {
+      background: #666;
+      cursor: not-allowed;
+    }
+    #output {
+      background: #000;
+      border: 2px solid #00ff00;
+      padding: 15px;
+      margin-top: 20px;
+      min-height: 400px;
+      max-height: 600px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+    .success { color: #00ff00; }
+    .error { color: #ff0000; }
+    .warning { color: #ffaa00; }
+    .info { color: #00aaff; }
+    .event { 
+      border-left: 3px solid #00ff00;
+      padding-left: 10px;
+      margin: 10px 0;
+    }
+    input {
+      background: #000;
+      color: #00ff00;
+      border: 1px solid #00ff00;
+      padding: 5px;
+      font-family: inherit;
+      width: 400px;
+    }
+    select {
+      background: #000;
+      color: #00ff00;
+      border: 1px solid #00ff00;
+      padding: 5px;
+      font-family: inherit;
+    }
+  </style>
+</head>
+<body>
+  <h1>🔍 NOSTR Relay Debugger</h1>
+  
+  <div>
+    <h3>Test Relays:</h3>
+    <div id="relays">
+      <div><input type="checkbox" id="r1" checked> <label for="r1">wss://relay.damus.io</label></div>
+      <div><input type="checkbox" id="r2" checked> <label for="r2">wss://nos.lol</label></div>
+      <div><input type="checkbox" id="r3" checked> <label for="r3">wss://relay.primal.net</label></div>
+      <div><input type="checkbox" id="r4" checked> <label for="r4">wss://nostr.mom</label></div>
+      <div>
+        <input type="text" id="customRelay" placeholder="Custom relay URL">
+        <button onclick="addCustomRelay()">Add</button>
+      </div>
+    </div>
+  </div>
+
+  <div style="margin-top: 20px;">
+    <h3>Quick Tests:</h3>
+    <button onclick="test1_BasicConnection()">1. Test Basic Connection</button>
+    <button onclick="test2_AnyEvents()">2. Get ANY Recent Events (10)</button>
+    <button onclick="test3_WithKindFilter()">3. Get Kind:1 Events (50)</button>
+    <button onclick="test4_WithTimeFilter()">4. Get Events From Last Hour</button>
+    <button onclick="test5_WithMeltAppSightingTag()">5. Get Events With #t:melt-app-sighting</button>
+    <button onclick="test5b_DetailedMeltAppCheck()">5b. DETAILED Check - Why Not Accepted?</button>
+    <button onclick="test6_WithAuthor()">6. Get Events From Specific Author</button>
+    <button onclick="clearOutput()">Clear Output</button>
+  </div>
+
+  <div style="margin-top: 20px;">
+    <h3>Custom Filter Test:</h3>
+    <textarea id="customFilter" style="width: 100%; height: 100px; font-family: 'Courier New'; background: #000; color: #00ff00; border: 1px solid #00ff00;" placeholder='{"kinds":[1],"limit":10}'></textarea>
+    <button onclick="testCustomFilter()">Test Custom Filter</button>
+  </div>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { SimplePool } from 'https://esm.sh/nostr-tools@2.7.2/pool';
+    
+    window.pool = new SimplePool();
+    window.activeSubscriptions = [];
+    
+    window.log = (message, type = 'info') => {
+      const output = document.getElementById('output');
+      const timestamp = new Date().toLocaleTimeString();
+      const className = type;
+      output.innerHTML += `<span class="${className}">[${timestamp}] ${message}</span>\n`;
+      output.scrollTop = output.scrollHeight;
+    };
+    
+    window.clearOutput = () => {
+      document.getElementById('output').innerHTML = '';
+    };
+    
+    window.getSelectedRelays = () => {
+      const relays = [];
+      if (document.getElementById('r1').checked) relays.push('wss://relay.damus.io');
+      if (document.getElementById('r2').checked) relays.push('wss://nos.lol');
+      if (document.getElementById('r3').checked) relays.push('wss://relay.primal.net');
+      if (document.getElementById('r4').checked) relays.push('wss://nostr.mom');
+      return relays;
+    };
+    
+    window.closeAllSubscriptions = () => {
+      window.activeSubscriptions.forEach(sub => {
+        try { sub.close(); } catch(e) {}
+      });
+      window.activeSubscriptions = [];
+    };
+    
+    window.test1_BasicConnection = async () => {
+      log('=== TEST 1: Basic Relay Connection ===', 'info');
+      const relays = getSelectedRelays();
+      log(`Testing connection to ${relays.length} relays...`, 'info');
+      
+      relays.forEach(relay => {
+        const ws = new WebSocket(relay);
+        ws.onopen = () => {
+          log(`✅ ${relay} - CONNECTED`, 'success');
+          ws.close();
+        };
+        ws.onerror = (err) => {
+          log(`❌ ${relay} - ERROR: ${err.message || 'Connection failed'}`, 'error');
+        };
+      });
+    };
+    
+    window.test2_AnyEvents = () => {
+      closeAllSubscriptions();
+      log('=== TEST 2: Get ANY Recent Events (no filter) ===', 'info');
+      const relays = getSelectedRelays();
+      log(`Fetching from: ${relays.join(', ')}`, 'info');
+      
+      const filter = { kinds: [1], limit: 10 };
+      log(`Filter: ${JSON.stringify(filter)}`, 'info');
+      
+      let count = 0;
+      const sub = window.pool.subscribeMany(relays, [filter], {
+        onevent(event) {
+          count++;
+          log(`📥 Event ${count}: ${event.id}`, 'success');
+          log(`  Kind: ${event.kind}, Created: ${new Date(event.created_at * 1000).toLocaleString()}`, 'info');
+          log(`  Author: ${event.pubkey.slice(0, 16)}...`, 'info');
+          log(`  Content: ${event.content.slice(0, 80)}${event.content.length > 80 ? '...' : ''}`, 'info');
+          log(`  Tags: ${JSON.stringify(event.tags.slice(0, 3))}${event.tags.length > 3 ? '...' : ''}`, 'info');
+        },
+        oneose() {
+          log(`✅ EOSE received - got ${count} events total`, count > 0 ? 'success' : 'warning');
+        }
+      });
+      window.activeSubscriptions.push(sub);
+    };
+    
+    window.test3_WithKindFilter = () => {
+      closeAllSubscriptions();
+      log('=== TEST 3: Get Kind:1 Events ===', 'info');
+      const relays = getSelectedRelays();
+      
+      const filter = { kinds: [1], limit: 50 };
+      log(`Filter: ${JSON.stringify(filter)}`, 'info');
+      
+      let count = 0;
+      const sub = window.pool.subscribeMany(relays, [filter], {
+        onevent(event) {
+          count++;
+          if (count <= 5) {
+            log(`📥 Event ${count}: ${event.id}`, 'success');
+            log(`  Content: ${event.content.slice(0, 60)}...`, 'info');
+          }
+        },
+        oneose() {
+          log(`✅ EOSE - received ${count} kind:1 events`, count > 0 ? 'success' : 'warning');
+        }
+      });
+      window.activeSubscriptions.push(sub);
+    };
+    
+    window.test4_WithTimeFilter = () => {
+      closeAllSubscriptions();
+      log('=== TEST 4: Get Events From Last Hour ===', 'info');
+      const relays = getSelectedRelays();
+      
+      const oneHourAgo = Math.floor(Date.now() / 1000) - 3600;
+      const filter = { kinds: [1], since: oneHourAgo, limit: 50 };
+      log(`Filter: ${JSON.stringify(filter)}`, 'info');
+      log(`Looking for events since: ${new Date(oneHourAgo * 1000).toLocaleString()}`, 'info');
+      
+      let count = 0;
+      const sub = window.pool.subscribeMany(relays, [filter], {
+        onevent(event) {
+          count++;
+          if (count <= 5) {
+            log(`📥 Event ${count}: ${event.id}`, 'success');
+            log(`  Time: ${new Date(event.created_at * 1000).toLocaleString()}`, 'info');
+          }
+        },
+        oneose() {
+          log(`✅ EOSE - received ${count} events from last hour`, count > 0 ? 'success' : 'warning');
+        }
+      });
+      window.activeSubscriptions.push(sub);
+    };
+    
+    window.test5_WithMeltAppSightingTag = () => {
+      closeAllSubscriptions();
+      log('=== TEST 5: Get Events With #t:melt-app-sighting ===', 'info');
+      const relays = getSelectedRelays();
+      
+      const filter = { kinds: [1], '#t': ['melt-app-sighting'], limit: 100 };
+      log(`Filter: ${JSON.stringify(filter)}`, 'info');
+      log(`Looking for events with ["t", "melt-app-sighting"] tag...`, 'info');
+      
+      let count = 0;
+      const sub = window.pool.subscribeMany(relays, [filter], {
+        onevent(event) {
+          count++;
+          log(`📍 Melt Sighting Event ${count}: ${event.id}`, 'success');
+          log(`  Tags: ${JSON.stringify(event.tags)}`, 'info');
+          log(`  Content: ${event.content.slice(0, 80)}...`, 'info');
+        },
+        oneose() {
+          log(`✅ EOSE - received ${count} melt-app-sighting events`, count > 0 ? 'success' : 'warning');
+          if (count === 0) {
+            log(`⚠️ No melt-app-sighting events found! Relay may not support #t filtering`, 'warning');
+          }
+        }
+      });
+      window.activeSubscriptions.push(sub);
+    };
+    
+    window.test6_WithAuthor = () => {
+      closeAllSubscriptions();
+      log('=== TEST 6: Get Events From Specific Author ===', 'info');
+      const relays = getSelectedRelays();
+      
+      const author = '0abc4a6954f7593e8e0b77c7753caf197319418e613282ed725a9c7fdde3ae01';
+      const filter = { kinds: [1], authors: [author], limit: 50 };
+      log(`Filter: ${JSON.stringify(filter, null, 2)}`, 'info');
+      log(`Author: ${author}`, 'info');
+      
+      let count = 0;
+      const sub = window.pool.subscribeMany(relays, [filter], {
+        onevent(event) {
+          count++;
+          log(`📥 Event ${count}: ${event.id}`, 'success');
+          log(`  Created: ${new Date(event.created_at * 1000).toLocaleString()}`, 'info');
+          log(`  Tags: ${JSON.stringify(event.tags)}`, 'info');
+          log(`  Content: ${event.content}`, 'info');
+        },
+        oneose() {
+          log(`✅ EOSE - received ${count} events from this author`, count > 0 ? 'success' : 'warning');
+        }
+      });
+      window.activeSubscriptions.push(sub);
+    };
+    
+    window.testCustomFilter = () => {
+      closeAllSubscriptions();
+      log('=== CUSTOM FILTER TEST ===', 'info');
+      const relays = getSelectedRelays();
+      const filterText = document.getElementById('customFilter').value;
+      
+      try {
+        const filter = JSON.parse(filterText);
+        log(`Filter: ${JSON.stringify(filter, null, 2)}`, 'info');
+        
+        let count = 0;
+        const sub = window.pool.subscribeMany(relays, [filter], {
+          onevent(event) {
+            count++;
+            log(`📥 Event ${count}: ${event.id}`, 'success');
+            log(`  ${JSON.stringify(event, null, 2)}`, 'info');
+          },
+          oneose() {
+            log(`✅ EOSE - received ${count} events`, count > 0 ? 'success' : 'warning');
+          }
+        });
+        window.activeSubscriptions.push(sub);
+      } catch (e) {
+        log(`❌ Invalid JSON: ${e.message}`, 'error');
+      }
+    };
+    
+    window.addCustomRelay = () => {
+      const input = document.getElementById('customRelay');
+      const url = input.value.trim();
+      if (url) {
+        log(`Testing custom relay: ${url}`, 'info');
+        const ws = new WebSocket(url);
+        ws.onopen = () => {
+          log(`✅ ${url} - CONNECTED`, 'success');
+          ws.close();
+        };
+        ws.onerror = () => {
+          log(`❌ ${url} - FAILED`, 'error');
+        };
+        input.value = '';
+      }
+    };
+    
+    log('✅ NOSTR Relay Debugger Ready!', 'success');
+    log('Click buttons above to test relay connections and filters', 'info');
+  </script>
+</body>
+</html>
